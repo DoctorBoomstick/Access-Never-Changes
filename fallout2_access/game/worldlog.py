@@ -58,8 +58,12 @@ MODE_CHARSCREEN = 0x200
 #
 # "WORLD:hex 19850 dist 3 : Locker|roof|"
 # A roof over the hex is the last field, for the same reason.
+#
+# "WORLD:hex 19850 dist 3 : Door|mark:to the bar|roof|"
+# The player's own marker, between the two: words they typed, which no click
+# can aim at either.
 _HEX_RE = re.compile(r"WORLD:hex\s+(\d+)\s+dist\s+(\d+)\s*:\s*([^|]*)"
-                     r"(?:\|(?:exit:([^|]*)\|)?(roof\|)?)?")
+                     r"(?:\|(?:exit:([^|]*)\|)?(?:mark:([^|]*)\|)?(roof\|)?)?")
 _MODE_RE = re.compile(r"WORLD:gamemode\s+(-?\d+)")
 # "WORLD:dudename Tara|" -- who the hex readout means by "you".
 _DUDENAME_RE = re.compile(r"WORLD:dudename ([^|]*)\|")
@@ -931,6 +935,8 @@ class HexReading(NamedTuple):
     exit: str = ""
     # A roof over it: inside a building, or under its eaves.
     roofed: bool = False
+    # The player's marker on it, as they typed it, or "".
+    mark: str = ""
 
     def announce(self, player_name: Optional[str] = None) -> str:
         """What to say when the cursor lands here.
@@ -947,6 +953,7 @@ class HexReading(NamedTuple):
         was already doing for every other critter on the map.
         """
         what = self.contents.strip() or "empty"
+        bare = what == "empty" and not self.exit
         if player_name:
             what = _say_as(what, player_name)
         if self.exit:
@@ -958,6 +965,10 @@ class HexReading(NamedTuple):
         # be one of them.
         what = ", ".join(f if f == player_name else say_script(f)
                          for f in (x.strip() for x in what.split(",")))
+        if self.mark:
+            # After the translation, which must not touch the player's words.
+            # An empty hex with a marker on it is the marker.
+            what = self.mark if bare else "{}, {}".format(what, self.mark)
         if self.roofed:
             what = "{}, {}".format(what, roofed())
         if self.distance == 0:
@@ -1119,6 +1130,7 @@ class WorldLog:
                     distance=int(m.group(2)),
                     contents=m.group(3).strip(),
                     exit=(m.group(4) or "").strip(),
-                    roofed=bool(m.group(5)),
+                    roofed=bool(m.group(6)),
+                    mark=(m.group(5) or "").strip(),
                 )
         return out

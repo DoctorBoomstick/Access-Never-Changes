@@ -239,7 +239,7 @@ ACTIONS: Tuple[Action, ...] = (
     Action("scan_kind_next", "Right bracket", "The next kind of thing.", ("wm_scan_next",), True),
     Action("scan_one_previous", "Shift+Left bracket", "The previous one of that kind.", (), True),
     Action("scan_one_next", "Shift+Right bracket", "The next one of that kind.", (), True),
-    Action("scan_category_previous", "Control+Left bracket", "The previous category: critters, items, scenery, exits.", (), True),
+    Action("scan_category_previous", "Control+Left bracket", "The previous category: critters, items, scenery, exits, markers.", (), True),
     Action("scan_category_next", "Control+Right bracket", "The next category.", (), True),
     Action("scan_go", "Slash", "Put the look cursor on what the scanner is on.", ("wm_scan_jump",), True),
     Action("route_say", "Shift+Slash", "The way to the look cursor.", (), True),
@@ -250,6 +250,7 @@ ACTIONS: Tuple[Action, ...] = (
     Action("use_hand", "U", "Use what is in your hand.", (), True),
     Action("light", "Shift+1", "How much light is on the look cursor's hex.", (), True),
     Action("menu", "Numpad dot", "What can I do to this; on other screens, the full description.", ("describe",), True),
+    Action("marker", "Shift+M", "Put a marker on the look cursor's hex: type a name, then Enter. On a marker, rename it, or press Enter on nothing to remove it.", ("marker",), True),
     # -- the mouse, and the questions every screen answers ------------------
     Action("left_click", "Numpad plus", "Left mouse button, on the look cursor's hex.", ("click",), False, "everywhere"),
     Action("right_click", "Numpad minus", "Right mouse button: the cursor mode.", ("rclick",), False, "everywhere"),

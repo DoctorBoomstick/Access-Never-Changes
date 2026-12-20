@@ -8,13 +8,14 @@ with consecutive event codes from 350, backed by an array of area indices the
 engine builds when the map opens. Pressing one sets the destination to that
 area's world position -- the engine's own code at 0x004C034E looks the row up,
 checks the area is known, and calls the same "go here" routine a click on the
-map calls. This is the better route whenever the target is a place: the buttons
-never move, so nothing has to be scrolled into view first, and the destination
-that comes back is the area's exact coordinates rather than wherever a pointer
-happened to land.
+map calls. Those codes are Control with F1 to F7, so a row is a keystroke.
+This is the better route whenever the target is a place: nothing has to be
+scrolled into view or pointed at, and the destination that comes back is the
+area's exact coordinates.
 
 **A click on the map.** For everywhere else -- an empty square, somewhere the
-player has not been, a spot a quest described rather than named. The conversion
+player has not been, a place with no row in the list (the Toxic Caves have
+none), a spot a quest described rather than named. The conversion
 is exact in both directions (see worldmap.to_screen), so this is a matter of
 putting the pointer on a computed point, which `pointer.aim_to` already does by
 nudging and reading back rather than by trusting a mouse command.
@@ -30,21 +31,30 @@ the mod says so instead of announcing a journey that is not happening.
 from __future__ import annotations
 
 import time
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
-from ..input.send import guarded_click, guarded_tap, require_focus
+from ..input.send import (guarded_click, guarded_tap, guarded_tap_with,
+                          require_focus)
 from ..memory.process import Process
 from . import pointer, uiwindow, worldmap
 from ..i18n import tr
 
 # The world map window, and the button that identifies it. Size alone will not
 # do -- the character sheet, the Pip-Boy and the save screen are all 640x480 --
-# so it is named by a control only it has. Code 84 is the town-view button, and
-# 350 is the first row of the list of places.
+# so it is named by a control only it has. Code 84 is the town-view button.
 PANEL_W = worldmap.WINDOW_W
 PANEL_H = worldmap.WINDOW_H
 TOWN_VIEW_CODE = 84
-ROW_CODE_BASE = 350
+
+# How long the mouse button is held down for a click on this screen. **The
+# world map misses short clicks.** The engine reads the button as it is at that
+# moment, once a frame (GNW's mouse is polled, not queued like the keyboard),
+# and sfall's WorldMapFPSPatch puts WorldMapDelay2 -- 66 ms here -- between this
+# screen's frames. The usual 60 ms click fell between two of them: the pointer
+# was measured on the right square every time, and the journey never started.
+# A quarter of a second spans several frames. The engine acts on the release,
+# and only once, so holding longer costs nothing but the wait.
+CLICK_HOLD = 0.25
 
 # How long to give the engine to record a destination after a click. It is set
 # synchronously inside the input handler, so this only has to outlast one frame;
@@ -57,25 +67,17 @@ CONFIRM_POLL = 0.02
 # to this itself, so the mod presses the game's own keys rather than reaching
 # for a button -- but how far one press scrolls is not written down anywhere, so
 # it is measured: press, read the offset back, and stop when the target is in
-# view or the offset stops moving. Sixteen presses covers the width of the world
-# at any plausible step size, and stopping when nothing moved catches the edge.
-MAX_SCROLLS = 16
+# view or the offset stops moving. One press is 20 pixels and the world is
+# about 1400 across, so a hundred presses reaches any corner from any other.
+MAX_SCROLLS = 100
+# How far inside the edge of the view a point must be before it is clicked.
+VIEW_MARGIN = 4
 
 
 def panel(proc: Process) -> Optional[uiwindow.Window]:
     """The world map window, with its buttons."""
     return uiwindow.live_window_with(proc, PANEL_W, PANEL_H,
                                      release=TOWN_VIEW_CODE)
-
-
-def _rows(win: uiwindow.Window) -> List[uiwindow.Button]:
-    """The seven list buttons, top row first."""
-    found = []
-    for i in range(worldmap.ROWS_VISIBLE):
-        button = win.by_code(ROW_CODE_BASE + i)
-        if button is not None:
-            found.append(button)
-    return sorted(found, key=lambda b: b.top)
 
 
 def _destination_is(proc: Process, want: Tuple[int, int],
@@ -89,11 +91,19 @@ def _destination_is(proc: Process, want: Tuple[int, int],
 
 def travel_to_area(proc: Process, hwnd: int, area: worldmap.Area,
                    log_path: Optional[str] = None) -> Tuple[bool, str]:
-    """Travel to a place by pressing its row in the engine's own list.
+    """Travel to a place by picking its row in the engine's own list.
 
     Returns (started, what to say). The engine ignores a row whose area is the
     one already being stood on, so that case is caught here and named rather
-    than left to look like a click that failed.
+    than left to look like a press that failed.
+
+    **All by keyboard.** The list's seven rows are the engine's input codes 350
+    to 356 and its two arrows 397 and 401 (0x004C033E, 0x004C03D8). In GNW's
+    numbering those are Control with F1 to F7, and Control with Up and Down --
+    so a row is picked with a keystroke and nothing is aimed at. The first
+    version pointed at the buttons instead, and a pointer that settled on the
+    wrong row sent the player nowhere ("The game did not take that") with
+    nothing to say why.
     """
     win = panel(proc)
     if win is None:
@@ -108,40 +118,42 @@ def travel_to_area(proc: Process, hwnd: int, area: worldmap.Area,
                          place=area.name)
 
     wanted = rows.index(area.index)
-    buttons = _rows(win)
-    if not buttons:
-        return False, ""
+    unreachable = tr("travel.list_unreachable",
+                     "Could not reach {place} in the list.", place=area.name)
 
     # Scroll the list until the wanted entry is one of the seven on screen. The
-    # engine scrolls in pixels and divides by the row height, so the top row is
-    # read back rather than counted -- the same reason nothing else in this mod
-    # keeps its own idea of a scroll position.
+    # list glides a few pixels a frame to each new row, so every press waits
+    # for it to stop before the top row is read back.
     for _ in range(len(rows) + worldmap.ROWS_VISIBLE):
+        _list_settle(proc)
         top = worldmap.town_scroll_row(proc)
-        if top <= wanted < top + len(buttons):
+        if top <= wanted < top + worldmap.ROWS_VISIBLE:
             break
-        arrow = win.by_code(401 if wanted > top else 397)
-        if arrow is None:
-            return False, ""
-        if not _press(proc, hwnd, win, arrow, log_path):
-            return False, tr("travel.list_unreachable", "Could not reach {place} in the list.",
-                             place=area.name)
+        before = proc.read_i32(worldmap.TOWN_SCROLL)
+        guarded_tap_with(hwnd, "lctrl", "down" if wanted > top else "up",
+                         settle=0.05)
+        _list_settle(proc)
+        if proc.read_i32(worldmap.TOWN_SCROLL) == before:
+            return False, unreachable
     else:
-        return False, tr("travel.list_unreachable", "Could not reach {place} in the list.",
-                         place=area.name)
+        return False, unreachable
 
-    top = worldmap.town_scroll_row(proc)
-    index = wanted - top
-    if not 0 <= index < len(buttons):
-        return False, ""
-    if not _press(proc, hwnd, win, buttons[index], log_path):
-        return False, tr("travel.list_unpressed", "Could not press {place} in the list.",
-                         place=area.name)
+    index = wanted - worldmap.town_scroll_row(proc)
+    if not 0 <= index < worldmap.ROWS_VISIBLE:
+        return False, unreachable
+    guarded_tap_with(hwnd, "lctrl", "f{}".format(index + 1), settle=0.05)
 
     if _destination_is(proc, (area.x, area.y),
                        time.time() + CONFIRM_SECONDS):
         return True, tr("travel.going", "Travelling to {place}.", place=area.name)
     return False, tr("travel.refused", "The game did not take that. Still here.")
+
+
+def _list_settle(proc: Process, timeout: float = 1.0) -> None:
+    """Wait for the list of places to stop gliding."""
+    deadline = time.time() + timeout
+    while worldmap.town_list_moving(proc) and time.time() < deadline:
+        time.sleep(CONFIRM_POLL)
 
 
 def travel_to_point(proc: Process, hwnd: int, wx: int, wy: int,
@@ -160,93 +172,114 @@ def travel_to_point(proc: Process, hwnd: int, wx: int, wy: int,
     if where is None:
         return False, tr("travel.off_screen", "That square is not on screen.")
 
-    ok, landed, why = pointer.aim_ui(proc, hwnd, where[0], where[1],
-                                     log_path=log_path)
+    ok, _landed, why = pointer.aim_ui(proc, hwnd, where[0], where[1],
+                                      log_path=log_path)
     if not ok:
         return False, why or tr("travel.no_pointer", "Could not put the pointer there.")
-    guarded_click(hwnd, "left")
+    _trace("before", proc, hwnd, win, where, _landed)
+    guarded_click(hwnd, "left", hold=CLICK_HOLD)
 
-    # What the engine recorded, checked against where the pointer really ended
-    # up rather than against where it was asked to go. `aim_to` reports arrival
-    # within a couple of pixels, and the engine stores exactly the world
-    # position under the pointer -- so the two can be compared exactly, and a
-    # click that landed on the neighbouring square says so instead of being
-    # announced as the square that was asked for.
-    offset = worldmap.scroll(proc)
-    expected = None
-    if landed is not None and offset is not None:
-        expected = worldmap.to_world(offset[0], offset[1],
-                                     landed[0] - win.left, landed[1] - win.top)
     deadline = time.time() + CONFIRM_SECONDS
     got = None
     while time.time() < deadline:
         got = worldmap.destination(proc)
-        if got is not None:
+        if got is not None and worldmap.travelling(proc):
             break
         time.sleep(CONFIRM_POLL)
-    if got is None:
+    _trace("after", proc, hwnd, win, where, _landed)
+    if got is None or not worldmap.travelling(proc):
         return False, tr("travel.refused", "The game did not take that. Still here.")
-    if expected is not None and got != expected:
-        # The engine took a destination, but not the one this click made. Say
-        # so rather than reporting the journey that was asked for.
-        return False, tr("travel.elsewhere",
-                         "The game read that click somewhere else. Not travelling.")
-    # Which square the engine actually accepted, which is the honest answer even
-    # when it is one over from the one aimed at.
+    # **The engine's record is the answer.** It holds exactly the world point
+    # the click landed on, and the journey is under way to it. The first
+    # version compared it against a point worked out from the view -- read
+    # after the click, by which time the journey had already dragged the view
+    # along -- and so told the player "not travelling" while they walked off.
+    # All that is checked now is whether it is the square that was asked for.
     landed_square = (got[0] // worldmap.SUBTILE, got[1] // worldmap.SUBTILE)
     if landed_square != (wx // worldmap.SUBTILE, wy // worldmap.SUBTILE):
         return True, tr("travel.off_by_one", "Travelling, one square off the one you picked.")
     return True, ""
 
 
+def _trace(when: str, proc: Process, hwnd: int, win, want, landed) -> None:
+    """One line in f2access.log around a world map click: what the engine and
+    Windows each think, so a click the engine ignores can be told apart from
+    one Windows sent somewhere else."""
+    import ctypes
+    from ctypes import wintypes as wt
+    user32 = ctypes.windll.user32
+    pt = wt.POINT()
+    user32.GetCursorPos(ctypes.byref(pt))
+    rect = wt.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    fg = user32.GetForegroundWindow()
+    under = user32.WindowFromPoint(pt)
+    print("[wmclick] {} want={} landed={} win={},{} os_cursor={},{} "
+          "game_rect={},{},{},{} foreground={} under_cursor={} game={} "
+          "engine_mouse={} walking={} dest={} player={} scroll={} dpi={}".format(
+              when, want, landed, win.left, win.top, pt.x, pt.y,
+              rect.left, rect.top, rect.right, rect.bottom,
+              fg == hwnd, under, hwnd, pointer.MenuMouse(proc).read(),
+              worldmap.travelling(proc), worldmap.destination(proc),
+              worldmap.player(proc), worldmap.scroll(proc),
+              user32.GetDpiForWindow(hwnd) if hasattr(user32, "GetDpiForWindow") else "?"),
+          flush=True)
+
+
 def _bring_into_view(proc: Process, hwnd: int, wx: int, wy: int) -> bool:
     """Scroll until a world position is inside the viewport.
 
-    Presses the arrow keys, which are the engine's own scroll controls -- there
-    is no need for a button and no need to know how far one press goes, because
-    the scroll offset is read back after every press. A press that moves nothing
-    means the edge, and stops the loop.
+    **Home first**, the engine's own key for centring the view on the player
+    (0x004C0423). Almost every journey is to somewhere near where you stand,
+    and a player who has pressed the arrow keys -- which scroll this map rather
+    than move anything -- may have left the view a whole screen away.
+
+    Then the arrow keys, the engine's scroll controls, with the offset read
+    back after each press. One press moves the view 20 pixels (0x004C0444 and
+    its three siblings), less than half a square: the first version allowed
+    sixteen presses, about six squares, and so said "could not scroll that
+    square into view" about the square next to you whenever the view had been
+    moved. A press that moves nothing is the edge of the world.
     """
     shape = worldmap.layout(proc)
     if shape is None:
         return False
     require_focus(hwnd)
+
+    def inside(offset, margin: int) -> bool:
+        vx, vy = wx - offset[0], wy - offset[1]
+        return (margin <= vx < worldmap.VIEW_W - margin
+                and margin <= vy < worldmap.VIEW_H - margin)
+
+    offset = worldmap.scroll(proc)
+    if offset is None:
+        return False
+    # A margin, so nothing is clicked on the very rim of the view.
+    if inside(offset, VIEW_MARGIN):
+        return True
+    guarded_tap(hwnd, "home", settle=0.12)
+
     for _ in range(MAX_SCROLLS):
         offset = worldmap.scroll(proc)
         if offset is None:
             return False
-        vx, vy = wx - offset[0], wy - offset[1]
-        if 0 <= vx < worldmap.VIEW_W and 0 <= vy < worldmap.VIEW_H:
+        if inside(offset, VIEW_MARGIN):
             return True
-        if vx < 0:
+        vx, vy = wx - offset[0], wy - offset[1]
+        if vx < VIEW_MARGIN:
             key = "left"
-        elif vx >= worldmap.VIEW_W:
+        elif vx >= worldmap.VIEW_W - VIEW_MARGIN:
             key = "right"
-        elif vy < 0:
+        elif vy < VIEW_MARGIN:
             key = "up"
         else:
             key = "down"
-        guarded_tap(hwnd, key, settle=0.06)
+        guarded_tap(hwnd, key, settle=0.05)
         if worldmap.scroll(proc) == offset:
-            # The view did not move, so this is as far as it goes. Say whether
-            # the target happens to be visible anyway rather than assuming it
-            # is not: at the edges the viewport shows past the clamp.
-            offset = worldmap.scroll(proc) or offset
-            vx, vy = wx - offset[0], wy - offset[1]
-            return 0 <= vx < worldmap.VIEW_W and 0 <= vy < worldmap.VIEW_H
+            # Did not move: the edge. The viewport shows past the clamp at the
+            # edges, so the point may be in view anyway; say which.
+            return inside(worldmap.scroll(proc) or offset, 0)
     return False
-
-
-def _press(proc: Process, hwnd: int, win: uiwindow.Window,
-           button: uiwindow.Button, log_path: Optional[str]) -> bool:
-    """Click a button of the world map panel, by its own rectangle."""
-    x, y = button.centre(win)
-    ok, _landed, _why = pointer.aim_ui(proc, hwnd, x, y, log_path=log_path)
-    if not ok:
-        return False
-    guarded_click(hwnd, "left")
-    time.sleep(0.05)
-    return True
 
 
 def standing_on(proc: Process) -> Optional[worldmap.Area]:
@@ -314,7 +347,7 @@ def enter_here(proc: Process, hwnd: int,
     if not ok:
         return False, why or tr("travel.marker_unreachable",
                                 "Could not put the pointer on your marker.")
-    guarded_click(hwnd, "left")
+    guarded_click(hwnd, "left", hold=CLICK_HOLD)
     way = area.first_way_in
     if way is not None and way.name:
         return True, tr("travel.entering_by", "Entering {place}, {way}.",

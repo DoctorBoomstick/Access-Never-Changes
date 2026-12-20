@@ -43,9 +43,10 @@ import sys
 import threading
 import time
 
-from fallout2_access import config, i18n, keys, paths
+from fallout2_access import config, i18n, keys, paths, update
 from fallout2_access.i18n import tr
 from fallout2_access.app import App
+from fallout2_access.game import screens
 from fallout2_access.version import banner
 from fallout2_access.speech.backends import get_speaker
 
@@ -144,6 +145,9 @@ SHIFTED_HOTKEYS = {
     188: "log_prev",  # Shift ,    older in the message log
     190: "log_next",  # Shift .    newer in the message log
     9: "back_tab",    # Shift Tab  the previous section, in the character editor
+    # Shift M puts a marker on the look cursor's hex. Plain M is the game's
+    # mouse mode, and stays the game's.
+    77: "marker",
 }
 
 
@@ -249,6 +253,17 @@ def start_hotkeys(app: App) -> bool:
         if key in shift:
             held["shift"] = True
             return
+        if app.markers.active():
+            # A marker's name is being typed: every key is a letter of it, and
+            # none of them is a hotkey. gl_world.ssl keeps them from the game.
+            vk = key_vk(key)
+            char = getattr(key, "char", None)
+            if char is None:
+                char = getattr(getattr(key, "value", None), "char", None)
+            if vk == 32:
+                char = " "
+            if app.markers.feed(vk, char, getattr(app, "ctrl_held", False)):
+                return
         if getattr(app, "ctrl_held", False) and key_vk(key) == 88:
             # Control and X is the engine's own quit key. Not taken, only
             # noted: the box it opens has no words the mod can read, and
@@ -259,6 +274,14 @@ def start_hotkeys(app: App) -> bool:
         if not what:
             return
         if app.require_focus and not app._active():
+            return
+        if what == "marker":
+            # Started here, on the listener's own thread, rather than queued:
+            # the first letter can follow the key faster than the loop runs,
+            # and it has to land in the name. Only on a map; anywhere else the
+            # key is the game's.
+            if app.screen == screens.WORLD:
+                app.markers.start()
             return
         try:
             app.action(what)
@@ -354,6 +377,21 @@ def run_installer(argv) -> int:
     if command == "uninstall":
         rest.append("--uninstall")
     return install.main(rest)
+
+
+def run_update_helper(argv) -> int:
+    """`update-helper ...`, as the mod starts it from the temporary folder.
+
+    Its log sits beside it, with the setup's own log: both are what to look at
+    when an update went wrong, and neither belongs in the folder being replaced.
+    """
+    try:
+        sys.stdout = _Tee(sys.stdout, os.path.join(update.stage_dir(), "update.log"))
+        sys.stderr = sys.stdout
+    except OSError:
+        pass
+    print(banner(), flush=True)
+    return update.run_helper(argv)
 
 
 def let_the_game_come_to_the_front() -> None:
@@ -466,6 +504,11 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv and argv[0] in ("install", "uninstall"):
         return run_installer(argv)
+    if argv and argv[0] == update.HELPER_COMMAND:
+        return run_update_helper(argv[1:])
+    # Before any window is measured or the cursor is placed: see make_dpi_aware.
+    from fallout2_access.input.send import make_dpi_aware
+    make_dpi_aware()
 
     try:
         sys.stdout = _Tee(sys.stdout, LOG_PATH)
@@ -491,6 +534,8 @@ def main(argv=None) -> int:
                     help="stop when the game closes")
     ap.add_argument("--stay", dest="exit_with_game", action="store_false",
                     help="keep waiting for the game after it closes")
+    ap.add_argument("--no-update-check", action="store_true",
+                    help="do not ask GitHub for a newer version this time")
     args = ap.parse_args(argv)
 
     print(banner(), flush=True)
@@ -522,14 +567,28 @@ def main(argv=None) -> int:
     if problems:
         speaker.speak(tr("start.bad_settings", "Access Never Changes: a settings file has a mistake. "
                       "The log says which."))
+    # Before the game starts and before any key is listened for: an update
+    # replaces the scripts the game would load, and this program with them.
+    if not args.no_update_check and update.offer(
+            settings, speaker, relaunch=argv, language=language,
+            speech=args.speech or settings.speech):
+        return 0
     app = App(speaker=speaker,
               require_focus=not (args.any_focus or settings.speak_without_focus),
               step_sound=settings.step_sound and not args.no_step_sound,
-              keymap=keymap)
+              keymap=keymap, shared_markers=settings.shared_markers)
     use_keys(keymap, game)
 
     if settings.hotkeys and not args.no_hotkeys:
-        start_hotkeys(app)
+        if not start_hotkeys(app):
+            # Said aloud, not only logged. Without the listener every key the
+            # mod reads for itself is dead -- the world map's cursor, numpad
+            # plus and minus -- and a player who cannot read the console heard
+            # nothing at all: it looked exactly like the mod being broken.
+            speaker.speak(tr("start.no_hotkeys",
+                             "Access Never Changes cannot hear the keyboard: "
+                             "pynput is not installed for this Python. The "
+                             "mod's own keys will not work."))
 
     launched = None
     if args.launch:

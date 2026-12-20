@@ -173,7 +173,7 @@ def read_dik():
     """Scancodes by their sfall names, from the table keys.py keeps."""
     names = {"NUMPAD{}".format(n): "Numpad {}".format(n) for n in range(10)}
     names.update({"LBRACKET": "Left bracket", "RBRACKET": "Right bracket",
-                  "SLASH": "Slash", "SEMICOLON": "Semicolon", "U": "U",
+                  "SLASH": "Slash", "SEMICOLON": "Semicolon", "U": "U", "M": "M",
                   "1": "1", "DECIMAL": "Numpad dot", "F1": "F1",
                   "COMMA": "Comma", "PERIOD": "Period"})
     return {"DIK_" + k: keys.KEYS[v.lower()].dik for k, v in names.items()}

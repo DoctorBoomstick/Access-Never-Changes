@@ -146,6 +146,16 @@ DIK = {
     "lshift": (0x2A, False),
     "rshift": (0x36, False),
     "rctrl": (0x1D, True),
+    # F1 to F7, for the world map's list of places. With Control held they are
+    # the engine's codes 350 to 356, which are exactly the seven rows of that
+    # list (0x004C033E), so a place is picked with nothing pointed at.
+    "f1": (0x3B, False),
+    "f2": (0x3C, False),
+    "f3": (0x3D, False),
+    "f4": (0x3E, False),
+    "f5": (0x3F, False),
+    "f6": (0x40, False),
+    "f7": (0x41, False),
 }
 
 
@@ -222,6 +232,28 @@ def tap(key: str, hold: float = 0.03, settle: float = 0.12) -> None:
         raise OSError("SendInput failed: {}".format(ctypes.get_last_error()))
     time.sleep(hold)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+    time.sleep(settle)
+
+
+def tap_with(modifier: str, key: str, settle: float = 0.12) -> None:
+    """Press one key while holding another, then let both go.
+
+    The modifier goes down MODIFIER_LEAD ahead, for the reason given at
+    mouse_click_with: the engine's input loop is slow, and a Control pressed
+    only just ahead of the key was not seen. It is released in a `finally`,
+    because a Control left down changes every keystroke after it.
+    """
+    if modifier not in DIK:
+        raise ValueError("unknown modifier {!r}".format(modifier))
+    mod_code, mod_ext = DIK[modifier]
+    user32.SendInput(1, ctypes.byref(_key_event(mod_code, mod_ext, False)),
+                     ctypes.sizeof(INPUT))
+    time.sleep(MODIFIER_LEAD)
+    try:
+        tap(key, settle=0.03)
+    finally:
+        user32.SendInput(1, ctypes.byref(_key_event(mod_code, mod_ext, True)),
+                         ctypes.sizeof(INPUT))
     time.sleep(settle)
 
 
@@ -610,19 +642,88 @@ def guarded_tap(hwnd: int, key: str, **kwargs) -> None:
     tap(key, **kwargs)
 
 
+def guarded_tap_with(hwnd: int, modifier: str, key: str, **kwargs) -> None:
+    """tap_with(), but verified to land in the game window."""
+    require_focus(hwnd)
+    tap_with(modifier, key, **kwargs)
+
+
+class PointerOutside(FocusLost):
+    """The Windows cursor is not over the game window, so a click would land
+    somewhere else."""
+
+
+def make_dpi_aware() -> None:
+    """Work in real screen pixels, as the game does.
+
+    **Why clicks stopped working.** Fallout 2 is marked high-DPI aware, and with
+    Windows display scaling at 125% a program that is not -- this one, until
+    now -- is handed coordinates scaled to suit it. The pointer the game draws
+    follows relative motion and never noticed; but a click goes wherever the
+    *Windows* cursor is, and that is placed with SetCursorPos from those
+    coordinates (park_pointer). Moves arrived and every button press went
+    nowhere, on both maps. Declaring awareness makes this process and the game
+    agree on what a pixel is. Called once, at start-up, before any window is
+    touched.
+    """
+    try:
+        # Per-monitor aware, version 2.
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except AttributeError:
+        pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except (AttributeError, OSError):
+        try:
+            user32.SetProcessDPIAware()
+        except AttributeError:
+            pass
+
+
+def _cursor_on_game(hwnd: int) -> Tuple[bool, str]:
+    """Whether the Windows cursor is over the game window, and a line saying
+    where it is."""
+    pt = POINT()
+    user32.GetCursorPos(ctypes.byref(pt))
+    user32.WindowFromPoint.argtypes = [POINT]
+    user32.WindowFromPoint.restype = wt.HWND
+    user32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+    user32.GetAncestor.restype = wt.HWND
+    under = user32.WindowFromPoint(pt)
+    root = user32.GetAncestor(under, 2) if under else None   # GA_ROOT
+    rect = RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    line = "cursor {},{} over window {} (root {}); game 0x{:X} at {},{}-{},{}".format(
+        pt.x, pt.y, under, root, hwnd, rect.left, rect.top, rect.right, rect.bottom)
+    return (root == hwnd or under == hwnd), line
+
+
+def _ready_to_click(hwnd: int) -> None:
+    """Focus, put the Windows cursor on the game, and prove it is there."""
+    require_focus(hwnd)
+    park_pointer(hwnd)
+    on, line = _cursor_on_game(hwnd)
+    if not on:
+        print("[click] refused: " + line, flush=True)
+        raise PointerOutside("the Windows cursor is not over the game: " + line)
+
+
 def guarded_click(hwnd: int, button: str = "left", **kwargs) -> None:
     """mouse_click(), but verified to land in the game window.
 
     The unguarded version silently sent a click to whatever window happened to
     hold focus -- the terminal, in practice -- which looked exactly like "the
     game ignored our click" and cost a round of debugging. Any synthetic input
-    needs the same precondition check as a keystroke.
+    needs the same precondition check as a keystroke -- and a click needs one
+    more, that the Windows cursor is over the game, because that is where the
+    button goes.
     """
-    require_focus(hwnd)
+    _ready_to_click(hwnd)
     mouse_click(button, **kwargs)
 
 
 def guarded_click_with(hwnd: int, modifier: str, button: str = "left", **kwargs) -> None:
     """mouse_click_with(), but verified to land in the game window."""
-    require_focus(hwnd)
+    _ready_to_click(hwnd)
     mouse_click_with(modifier, button, **kwargs)

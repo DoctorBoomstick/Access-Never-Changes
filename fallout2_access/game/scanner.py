@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 from typing import List, Optional
 from ..i18n import tr
-from .. import words
+from .. import controls, words
 
 _ENTRY = re.compile(
     r"SCAN:entry (\d+)\|(\d+)\|(\d+)\|([^|]*)\|(\d+)\|(\d+)\|(\d+)\|(-?\d+)\|(\d+)\|"
@@ -38,9 +38,14 @@ _JUMP = re.compile(r"SCAN:jump (\d+)\|")
 # holds the exit grids and nothing else a player has business with -- see
 # SCAN_EXITS in gl_world.ssl for why they are worth a category rather than a
 # line in "scenery". "Exits" is the mod's word, like the other three.
+#
+# The fifth is the player's own markers, wherever they are on this level.
 def categories() -> List[str]:
     return [tr("scan.critters", "critters"), tr("scan.items", "items"),
-            tr("scan.scenery", "scenery"), tr("scan.exits", "exits")]
+            tr("scan.scenery", "scenery"), tr("scan.exits", "exits"),
+            tr("scan.markers", "markers")]
+
+MARKERS = 4
 
 # What changed, which decides how much needs saying.
 LEVEL_INSTANCE = 0
@@ -87,8 +92,15 @@ class Scanner:
         m = _NONE.match(line)
         if m:
             self.last = None
+            category = int(m.group(1))
+            if category == MARKERS:
+                # Not "in sight": markers are listed from anywhere on the
+                # level, so none listed means none placed.
+                return [tr("scan.no_markers",
+                           "No markers on this level. {key} puts one down.",
+                           key=controls.said("marker"))]
             return [tr("scan.none", "No {category} in sight.",
-                       category=category_name(int(m.group(1))))]
+                       category=category_name(category))]
         if _JUMP.match(line):
             # The hex readout that follows says what is there, in the game's own
             # words. Saying it twice helps nobody.

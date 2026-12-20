@@ -20,6 +20,12 @@
 ;      file up first (install.py);
 ;   4. uninstalling runs "AccessNeverChanges.exe uninstall", which takes the
 ;      scripts out and puts those settings back.
+;
+; The mod updates itself by running this installer with /VERYSILENT and
+; /PROGRESSFILE="<file>" (fallout2_access/update.py). Nobody sees a silent
+; install, so the installer writes how far it has got to that file -- a
+; percentage while copying, "game" while setting up Fallout 2, "attention" if
+; that went wrong -- and the mod's helper says it aloud.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -93,10 +99,42 @@ Filename: "{app}\{#ExeName}"; Parameters: "uninstall ""{app}\.."""; Flags: runhi
 Type: files; Name: "{app}\*.log"
 ; Written by the mod each time it starts, for the in-game scripts to read.
 Type: files; Name: "{app}\script_keys.ini"
+; Written by the mod: the update the player said no to.
+Type: files; Name: "{app}\updates.ini"
 
 [Code]
 var
   GamePage: TInputDirWizardPage;
+  ProgressFile: String;
+  LastPercent: Integer;
+
+{ For the mod's update helper; see the note at the top. Nothing when run by hand. }
+procedure Report(Text: String);
+begin
+  if ProgressFile <> '' then
+    SaveStringToFile(ProgressFile, Text, False);
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  ProgressFile := ExpandConstant('{param:PROGRESSFILE|}');
+  LastPercent := -1;
+  Result := True;
+end;
+
+procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+var
+  Percent: Integer;
+begin
+  if MaxProgress <= 0 then
+    Exit;
+  Percent := Round(CurProgress * 100.0 / MaxProgress);
+  if Percent <> LastPercent then
+  begin
+    LastPercent := Percent;
+    Report(IntToStr(Percent));
+  end;
+end;
 
 function IsGame(Dir: String): Boolean;
 begin
@@ -229,9 +267,11 @@ var
 begin
   if CurStep <> ssPostInstall then
     Exit;
+  Report('game');
   if (not Exec(ExpandConstant('{app}\{#ExeName}'), 'install "' + GameDir('') + '"',
       ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code)) or (Code <> 0) then
   begin
+    Report('attention');
     if SuppressibleMsgBox('The mod is installed, but Fallout 2 needs attention ' +
         'before it will work. install.log in the mod''s folder says what.' + #13#10#13#10 +
         'Open it now?', mbConfirmation, MB_YESNO, IDNO) = IDYES then

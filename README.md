@@ -138,7 +138,7 @@
 <tr><th scope="row">Numpad +</th><td>Perform a left mouse click (directs movement, or attempts to interact with any character or object on that hex)</td></tr>
 <tr><th scope="row">Numpad - or M</th><td>Perform a right mouse click (switches cursor mode between the movement cursor, command cursor, and, when applicable, the targeting cursor)</td></tr>
 <tr><th scope="row">Numpad .</th><td>Open the action menu</td></tr>
-<tr><th scope="row">U</th><td>Use whatever is in your active hand</td></tr>
+<tr><th scope="row">U</th><td>Use whatever is in your active hand. Items used on something, such as a stimpak or lockpicks, first ask what to use them on; others are used outright. Explosives open their timer, and once it is set they are dropped at your feet, so walk away</td></tr>
 <tr><th scope="row">Shift + /</th><td>Report the distance and directions to the look cursor's hex</td></tr>
 <tr><th scope="row">Control + /</th><td>Walk to the look cursor's hex; press again to stop</td></tr>
 </tbody>
@@ -158,7 +158,7 @@
 
 <p>Vault-Tec only wishes the best lives for its Vault Dwellers: the best version of you is the best version of the future United States. Vault-Tec also disallows, on principle, any dogs from entering vaults. Guide dogs are unexempted. Never fear, however: RobCo has included scanner functionality as standard on all Model 2000 Pip-Boys.</p>
 
-<p>The scanner will be the primary way by which you learn of your surroundings effectively. The scanner collects all visible entities into a scrollable list, dividing them into four broad categories: scenery, items, critters, and exits. Multiples of the same type of entity (such as many trees) are presented as one entry with their count, alongside the ability to subnavigate between individual examples. Relevant controls are as follows:</p>
+<p>The scanner will be the primary way by which you learn of your surroundings effectively. The scanner collects all visible entities into a scrollable list, dividing them into five broad categories: scenery, items, critters, exits, and your own markers. Multiples of the same type of entity (such as many trees) are presented as one entry with their count, alongside the ability to subnavigate between individual examples. Relevant controls are as follows:</p>
 
 <table>
 <thead><tr><th scope="col">Key</th><th scope="col">Action</th></tr></thead>
@@ -167,10 +167,21 @@
 <tr><th scope="row">[ and ]</th><td>Switch between entities per category</td></tr>
 <tr><th scope="row">Shift + [ and Shift + ]</th><td>Switch between individual entries of grouped entities</td></tr>
 <tr><th scope="row">/</th><td>Jump the look cursor to the selected entity</td></tr>
+<tr><th scope="row">Shift + M</th><td>Put a marker on the look cursor’s hex, or rename or remove the one there (see <a href="#markers">Markers</a>)</td></tr>
 </tbody>
 </table>
 
 <p>The scanner respects Fallout's draw rules: things that are not visible on screen are not presented. This is with the exception of exits. To switch maps—such as from the downtown area of a settlement to peripheral surroundings—the game makes use of exit grids: hex tiles that a character must walk on to switch maps. These are always left visible in the scanner for ease of identifying where an exit to any given map is located. This, however, does not include means of switching maps that aren’t exit grids, such as manholes, ladders, etc.</p>
+
+<h3 id="markers">Markers</h3>
+
+<p>Maps are big, doors look alike, and the Pip-Boy’s memory is reserved for more important things, such as Vault-Tec’s terms of service. Markers let you label any hex yourself, so the door you came in by can be called just that.</p>
+
+<p>Put the look cursor on a hex and press Shift + M. Type a name, then press Enter; Escape changes your mind. Each letter is read back as you type it, and while you are typing, the game hears none of your keys, so an I will not open your inventory. Shift + M on a hex that already has a marker renames it, and pressing Enter without typing anything removes it.</p>
+
+<p>Markers have a scanner category of their own, the last one, listing every marker on the level you are on, nearest first. Like exits, they are listed whether they are on screen or not: you put them there, so you already know. Anything the scanner finds on a marked hex is named with its marker, such as “Door, to the bar”, and gets an entry of its own apart from the other doors. The look cursor reads the marker too. Critters are left out, since they wander off and the marker stays put.</p>
+
+<p>By default, markers are kept for every save and every character, in <code>markers.ini</code> in the <code>Access Never Changes</code> folder, so a door you marked once stays marked even after loading an older save. You can edit that file by hand, but do it with the game closed, or load a save afterwards: the game only rereads it on a load. To have each save keep its own markers instead, set <code>shared</code> to <code>no</code> under <code>[markers]</code> in <code>access.ini</code>.</p>
 
 <p>Vault-Tec, we have your back, and your waiver of rights.</p>
 
@@ -333,7 +344,9 @@
 <li>whether to keep speaking when the game is not the window in front;</li>
 <li>the sound for every hex you walk;</li>
 <li>if the mod's own keys are on or off;</li>
-<li>whether the mod closes when the game does.</li>
+<li>whether the mod closes when the game does;</li>
+<li>whether your markers are shared by every save and character, or kept in each save;</li>
+<li>whether the mod asks about new versions when it starts.</li>
 </ul>
 
 <p>Save the file and start the mod again for a change to take effect.</p>
@@ -341,6 +354,10 @@
 <h3 id="changing-the-keys">Changing the Keys</h3>
 
 <p>Vault-Tec has been made aware that the default keybinds are uncomfortable for users of particular keyboard layouts, such as German. Vault-Tec, naturally, rejects the notion of other countries on principle as it is the United States that won World War II and not Germany. Yet, a capability to change mod keybinds has been included for the sake of argument, for Vault-Tec recognizes that it is not the fault of vault-dwellers that they possess weak, flimsy, nonregulation, lazy, flabby, cold, clammy, non-cheeseburger holding, slimy, crooked, girly socialist hands. The mod's own keys may be edited in <code>keys.ini</code>, beside <code>access.ini</code>.</p>
+
+<h3 id="updates">Updates</h3>
+
+<p>When the mod starts, it checks whether a newer version is out. If so, a Windows box asks whether to update. Choose Yes, and the mod downloads the update, installs it and starts again, saying how far it has got at a quarter, a half and three quarters of the way, so you are never left in silence wondering whether anything is happening. Windows asks permission to install, as it did the first time. Choose No, and you will not be asked about that version again, only about the next one. To stop the question altogether, set <code>check</code> to <code>no</code> under <code>[updates]</code> in <code>access.ini</code>. Updating keeps your settings, your keys and your markers. Should an update go wrong, <code>update.log</code> and <code>setup.log</code> in the <code>AccessNeverChanges-update</code> folder in your temporary folder say why.</p>
 
 <h2 id="translating-the-mod">Translating the Mod</h2>
 

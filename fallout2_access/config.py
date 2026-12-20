@@ -29,6 +29,8 @@ class Settings(NamedTuple):
     hotkeys: bool = True
     game_folder: str = ""
     exit_with_game: bool = False
+    shared_markers: bool = True
+    check_updates: bool = True
 
 
 def defaults() -> Settings:
@@ -84,4 +86,6 @@ def load(path: Optional[str] = None, problems: Optional[List[str]] = None) -> Se
         hotkeys=flag("general", "hotkeys", base.hotkeys),
         game_folder=text("game", "folder", base.game_folder).strip('"'),
         exit_with_game=flag("game", "exit_with_game", base.exit_with_game),
+        shared_markers=flag("markers", "shared", base.shared_markers),
+        check_updates=flag("updates", "check", base.check_updates),
     )

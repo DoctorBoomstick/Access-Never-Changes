@@ -86,6 +86,11 @@ AREA_COUNT = 0x0051DDFC       # 61 on this install; RPU adds to city.txt
 TOWN_ROWS = 0x0051DE94        # -> array of area indices, the right-hand list
 TOWN_ROW_COUNT = 0x0051DE98
 TOWN_SCROLL = 0x00672F10      # in pixels; one row is 27 of them
+# How far the list moves on each frame while it glides to a new row, and zero
+# once it has stopped. The engine adds it to TOWN_SCROLL every pass of the
+# world map loop (0x004C02E7) until the target row is reached, so a row read
+# while this is non-zero is a row the list is still on its way past.
+TOWN_SCROLL_STEP = 0x00672F58
 
 MSG_WORLDMAP = 0x00672FB0     # MessageList: terrain names, travel messages
 MSG_MAP = 0x00631D48          # MessageList: area names, map names
@@ -487,6 +492,37 @@ def known_areas(proc: Process) -> List[Area]:
     return [a for a in areas(proc) if a.on_map]
 
 
+# The size of each kind of place, as a box: city.txt's small, medium and
+# large. Twenty bytes a row, width at +4 and height at +8, indexed by the
+# area's size field (0x004C3F56).
+AREA_SIZES = 0x00672FF8
+AREA_SIZE_STRIDE = 0x14
+# What the arrival test adds to the player's position before asking which box
+# it is in -- the same two constants as VIEW_LEFT and VIEW_TOP (0x004C3F0E).
+ARRIVE_DX = 22
+ARRIVE_DY = 21
+
+
+def area_target(proc: Process, area: Area) -> Tuple[int, int]:
+    """Where to travel to be counted as at a place.
+
+    **The place's position is the corner of a box, not its middle.** On
+    arriving, the engine adds (22, 21) to where you stopped and gives you the
+    place whose box that point falls in (0x004C3F00): from its position to
+    position plus its size. So travelling to the position itself -- which is
+    what the list of places does, and what the mod copied -- falls 22 pixels
+    to the right of a small place's box: the Toxic Caves were "reached" and
+    you stood beside them in open country, with no way in. The middle of the
+    box, less that offset, is inside it with room to spare either way.
+    """
+    base = AREA_SIZES + area.size * AREA_SIZE_STRIDE
+    w = proc.read_i32(base + 4) if 0 <= area.size < 8 else None
+    h = proc.read_i32(base + 8) if 0 <= area.size < 8 else None
+    if not w or not h or not (0 < w < 400 and 0 < h < 400):
+        return (area.x, area.y)
+    return (area.x + w // 2 - ARRIVE_DX, area.y + h // 2 - ARRIVE_DY)
+
+
 def area_at(proc: Process, sx: int, sy: int,
             table: Optional[List[Area]] = None) -> Optional[Area]:
     """The area whose marker sits on this subtile, if the player knows it."""
@@ -520,6 +556,11 @@ def town_scroll_row(proc: Process) -> int:
     """Which entry of the list is at the top of the seven visible rows."""
     pixels = proc.read_i32(TOWN_SCROLL)
     return 0 if not pixels else pixels // ROW_HEIGHT
+
+
+def town_list_moving(proc: Process) -> bool:
+    """Whether the list is still gliding to the row it was last sent to."""
+    return bool(proc.read_i32(TOWN_SCROLL_STEP))
 
 
 # -- screen and world --------------------------------------------------------

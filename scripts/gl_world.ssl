@@ -86,6 +86,7 @@
 #define ACT_LIGHT          (-20)
 #define ACT_ROUTE_SAY      (-21)
 #define ACT_ROUTE_GO       (-22)
+#define ACT_MARK           (-23)
 // The way there, Shift and Control with slash -- see route_begin.
 #define ROUTE_IDLE      (0)
 #define ROUTE_SEARCH    (1)
@@ -273,6 +274,62 @@ variable g_picktile := -1;
 variable g_ammogun := 0;
 variable g_ammo := -1;
 variable g_label := "";
+/*
+ * MARKERS  --  names the player puts on hexes.
+ *
+ * Shift and M on the look cursor's hex starts one: the script takes every key
+ * from the game until Enter or Escape (g_naming), while the Python side, which
+ * hears the same keys as characters in the player's own keyboard layout, reads
+ * back what is typed. The script cannot see text, only scancodes, so the
+ * Python side writes the finished name into a file and this script reads it.
+ *
+ * **Every name goes in a file of its own, because sfall never reads a file
+ * twice.** Its ini functions keep each file they have read, keyed by the path,
+ * until the next load -- a file that was not there yet included, which stays
+ * "not there" (sfall's IniReader.cpp, getIniConfig). One inbox file, reread on
+ * every name, was read once at load and never again: every marker after that
+ * was "not saved". So mark_begin picks a number, the name arrives in
+ * MARKS_DIR "mark<number>.ini", and a path this script has never asked for is
+ * always read from disk.
+ *
+ * The Python side writes that file from inside its keyboard hook, when Enter
+ * goes down -- before the game, and so this script, has the key at all. If it
+ * still lost the race, the file is tried again under other spellings of the
+ * same path ("./" put in), each of which sfall takes for a file it has never
+ * seen (mark_poll).
+ *
+ * Where they are kept depends on a setting the Python side writes. Shared, the
+ * default: MARKS_FILE, one section per map and level, for every save and every
+ * character -- the maps never change, so a door marked once is the same door
+ * in every playthrough. Not shared: a saved array, so each save holds its own.
+ * MARKS_FILE is safe to read through the cache: this script is the only thing
+ * that writes it, and sfall drops a file from its cache when a script writes.
+ *
+ * g_marks is this map's markers either way, "level|tile" to name, so nothing
+ * that asks about a hex has to know which store it came from.
+ */
+#define MARKS_FILE      "Access Never Changes/markers.ini"
+#define MARKS_DIR       "Access Never Changes/"
+#define MARKS_SETTINGS  "Access Never Changes/marker_settings.ini|settings|shared"
+#define MARKS_SAVED     "AccessNeverChanges.markers"
+// Retries after Enter, one every MARK_RETRY_TICKS: about three seconds in all.
+// Twelve is as many "./" as sfall's 63-character limit on the path allows.
+#define MARK_TRIES       (12)
+#define MARK_RETRY_TICKS (7)
+variable g_marks := 0;
+variable g_marks_saved := 0;
+variable g_shared := 1;
+// 1 while a name is being typed; 2 while the key that ended it comes back up.
+variable g_naming := 0;
+variable g_name_endkey := 0;
+variable g_name_tile := -1;
+variable g_name_elev := 0;
+// The number that names this marker's file, and how far through the retries.
+variable g_mark_token := 0;
+variable g_mark_try := 0;
+variable g_mark_wait := 0;
+// Set on load; the keypress hook is registered again from the first poll.
+variable g_hook_late := 0;
 variable g_menu := 0;
 variable g_menu_index := 0;
 variable g_menu_count := 0;
@@ -392,7 +449,7 @@ procedure obj_is_real(variable obj);
 procedure click_pick;
 procedure is_exit_grid(variable obj);
 procedure exit_label(variable obj);
-procedure exit_strips(variable cands, variable dists, variable names, variable types, variable n);
+procedure exit_strips(variable cands, variable dists, variable names, variable types, variable tiles, variable n);
 procedure menu_close;
 procedure poll_floats;
 procedure poll_sheet;
@@ -434,6 +491,15 @@ procedure route_where(variable here);
 procedure route_leg;
 procedure route_tick(variable m);
 procedure poll_ammo;
+procedure marks_shared;
+procedure marks_section(variable elev);
+procedure marks_saved_get;
+procedure marks_reload;
+procedure marker_at(variable tile, variable elev);
+procedure marks_place(variable tile, variable elev, variable label);
+procedure mark_begin;
+procedure mark_poll;
+procedure mark_fetch;
 
 /*
  * start  --  init once, then poll.
@@ -472,6 +538,16 @@ procedure start begin
       g_pick_objs := create_array_list(MENU_MAX);
       g_float_ptrs := create_array_list(FLOAT_MAX);
       g_float_times := create_array_list(FLOAT_MAX);
+      // A load throws every permanent array away, saved ones included, so
+      // the old ids are forgotten rather than freed: freeing one now could
+      // free somebody else's array that has since been given the number.
+      g_marks := 0;
+      g_marks_saved := 0;
+      g_naming := 0;
+      g_mark_wait := 0;
+      // Missing means yes, the default.
+      g_shared := (get_ini_setting(MARKS_SETTINGS) != 0);
+      g_hook_late := 1;
       // Print a beacon into the interface bar's display window. The Python
       // side finds it by searching memory for this exact text, which is how it
       // learns where that buffer lives -- it is heap-allocated and moves every
@@ -522,6 +598,23 @@ procedure poll_state begin
    variable m, c, d, b;
 
    call run_pending;
+   /*
+    * **First in line for the keyboard.** sfall runs keypress hooks newest
+    * first, and every one of them sees every key whatever an earlier one did
+    * with it -- swallowing a key keeps it from the engine, not from other
+    * scripts. RPU's Party Orders listens on the same hook, so typing an X into
+    * a marker's name sent the party to spread out. While a name is typed this
+    * script hands the hooks after it no key at all (on_key), which only works
+    * if this one runs before them: so it registers again here, on the first
+    * poll after a load, once every script's load-time start has registered
+    * its own.
+    */
+   if (g_hook_late) then begin
+      g_hook_late := 0;
+      register_hook_proc(HOOK_KEYPRESS, 0);
+      register_hook_proc(HOOK_KEYPRESS, on_key);
+   end
+   if (g_mark_wait > 0) then call mark_poll;
    call poll_floats;
    if (get_game_mode bwand CHARSCREEN) then call poll_sheet;
    call poll_ammo;
@@ -791,6 +884,9 @@ procedure map_enter_p_proc begin
    g_moving := 0;
    g_stillticks := 0;
    g_lastunder := -1;
+   g_naming := 0;
+   g_mark_wait := 0;
+   call marks_reload;
    debug_msg("WORLD:map " + g_cursor + " elev " + elevation(dude_obj));
    /*
     * Who you are, in the game's own words.
@@ -840,6 +936,44 @@ procedure on_key begin
    variable pressed := (event == 1);
    // What the key is with its modifiers, for bound() below. See keys.h.
    call key_note(key, pressed);
+
+   /*
+    * A marker's name is being typed, so every key is a letter of it and none
+    * of them is the game's: an I would open the inventory. Enter and Escape
+    * end it. The Python side hears the same keys and does the reading back.
+    *
+    * The key that ended it is swallowed on its way up as well -- Escape let
+    * up on the map is the game's menu. Any other press first means that
+    * release is never coming, and stops the wait for it.
+    */
+   if (g_naming == 2) then begin
+      if (key == g_name_endkey and not pressed) then begin
+         g_naming := 0;
+         set_sfall_return(KEY_SWALLOW);
+         return;
+      end
+      if (pressed) then g_naming := 0;
+   end
+   if (g_naming == 1) then begin
+      // No key at all for the hooks after this one: a letter of a name is
+      // nobody's order. See poll_state for why this runs first.
+      set_sfall_arg(1, 0);
+      set_sfall_arg(2, 0);
+      if (pressed and (key == DIK_RETURN or key == DIK_NUMPADENTER)) then begin
+         g_naming := 2;
+         g_name_endkey := key;
+         debug_msg("WORLD:markenter|");
+         g_mark_try := 0;
+         g_mark_wait := 0;
+         call mark_fetch;
+      end else if (pressed and key == DIK_ESCAPE) then begin
+         g_naming := 2;
+         g_name_endkey := key;
+         debug_msg("WORLD:markcancel|");
+      end
+      set_sfall_return(KEY_SWALLOW);
+      return;
+   end
 
    /*
     * F1 is the mod's key for "what keys work here", answered by the Python
@@ -1193,6 +1327,7 @@ procedure on_key begin
     */
    else if (bound(g_k_menu)) then dir := ACT_MENU;
    else if (bound(g_k_use)) then dir := ACT_USE_ACTIVE;
+   else if (bound(g_k_marker)) then dir := ACT_MARK;
    else if (key == DIK_BACKSLASH) then dir := ACT_PREPARE;
    else return;
 
@@ -1229,6 +1364,7 @@ procedure on_key begin
    else if (dir == ACT_PREPARE)       then call prepare_cursor;
    else if (dir == ACT_MENU)          then call pick_open;
    else if (dir == ACT_USE_ACTIVE)    then call report_active;
+   else if (dir == ACT_MARK)          then call mark_begin;
    else                               call step_cursor(dir);
 
    set_sfall_return(KEY_SWALLOW);   // swallow the key so the game does not also act
@@ -1447,7 +1583,15 @@ end
  * on any map, which a player wants to hear as a short list of its own.
  */
 #define SCAN_EXITS          (3)
-#define SCAN_CATEGORIES     (4)
+/*
+ * SCAN_MARKERS  --  the player's own markers, on this level of this map.
+ *
+ * Kept wherever they are, on screen or not, like exits: a marker is something
+ * the player already knows, written down by them, so listing it from across
+ * the map tells them nothing the screen was hiding.
+ */
+#define SCAN_MARKERS        (4)
+#define SCAN_CATEGORIES     (5)
 
 // Art index of the blank placeholder frame. Objects drawn with it are the
 // engine's own invisible furniture; see scan_keep.
@@ -1617,36 +1761,63 @@ end
  *
  * Compacts the three arrays in place and leaves the new count in g_strips.
  */
-procedure exit_strips(variable cands, variable dists, variable names, variable types, variable n) begin
-   variable strip, changed, i, j, k;
+/*
+ * **One pass, not "until nothing changes".** This used to relabel pairs over
+ * and over until a whole pass changed nothing, and a label crept along a strip
+ * one grid per pass: every pair, times the length of the longest strip. A
+ * random encounter's desert map is ringed with hundreds of exit grids, and
+ * Control and the right bracket on one froze the game until Windows closed it.
+ *
+ * Now each strip is a tree whose root is its smallest index -- the nearest
+ * grid, since the list arrives nearest first -- and two grids close together
+ * just join their trees, once. Before asking the engine how far apart two
+ * grids are, their rows and columns are compared: a step to a neighbouring hex
+ * moves each by at most one, so grids further apart than the gap in either can
+ * be skipped with arithmetic, and on a map's rim that is nearly every pair.
+ */
+procedure strip_root(variable strip, variable i) begin
+   while (strip[i] != i) do begin
+      strip[i] := strip[strip[i]];
+      i := strip[i];
+   end
+   return i;
+end
+
+procedure exit_strips(variable cands, variable dists, variable names, variable types, variable tiles, variable n) begin
+   variable strip, i, j, k, ri, rj, col, row, dc, dr;
 
    strip := temp_array(n + 1, 0);
+   col := temp_array(n + 1, 0);
+   row := temp_array(n + 1, 0);
    i := 0;
    while (i < n) do begin
       strip[i] := i;
+      col[i] := tiles[i] % 200;
+      row[i] := tiles[i] / 200;
       i := i + 1;
    end
 
-   changed := 1;
-   while (changed) do begin
-      changed := 0;
-      i := 0;
-      while (i < n) do begin
-         j := i + 1;
-         while (j < n) do begin
-            if (strip[i] != strip[j]) then begin
-               if (types[i] == types[j]
-                   and tile_distance(tile_num(cands[i]), tile_num(cands[j]))
-                       <= EXIT_STRIP_GAP) then begin
-                  if (strip[i] < strip[j]) then strip[j] := strip[i];
-                  else strip[i] := strip[j];
-                  changed := 1;
+   i := 0;
+   while (i < n) do begin
+      j := i + 1;
+      while (j < n) do begin
+         if (types[i] == types[j]) then begin
+            dc := col[i] - col[j];
+            if (dc < 0) then dc := -dc;
+            dr := row[i] - row[j];
+            if (dr < 0) then dr := -dr;
+            if (dc <= EXIT_STRIP_GAP and dr <= EXIT_STRIP_GAP) then begin
+               if (tile_distance(tiles[i], tiles[j]) <= EXIT_STRIP_GAP) then begin
+                  ri := strip_root(strip, i);
+                  rj := strip_root(strip, j);
+                  if (ri < rj) then strip[rj] := ri;
+                  else if (rj < ri) then strip[ri] := rj;
                end
             end
-            j := j + 1;
          end
-         i := i + 1;
+         j := j + 1;
       end
+      i := i + 1;
    end
 
    k := 0;
@@ -1657,6 +1828,7 @@ procedure exit_strips(variable cands, variable dists, variable names, variable t
          dists[k] := dists[i];
          names[k] := names[i];
          types[k] := types[i];
+         tiles[k] := tiles[i];
          k := k + 1;
       end
       i := i + 1;
@@ -1684,29 +1856,66 @@ end
 procedure scan_do(variable level, variable dojump) begin
    variable objs, total, i, j, k, obj, here, n, cands, dists, names;
    variable best, bestd, tmp, ntypes, typename, ninst, chosen, types, ids, t;
+   variable tiles, elev, key, label, parts;
 
    here := tile_num(dude_obj);
-   objs := list_as_array(scan_list_type(g_scan_cat));
+   elev := elevation(dude_obj);
+   objs := 0;
    total := 0;
-   if (objs) then begin
-      total := len_array(objs);
+   if (g_scan_cat == SCAN_MARKERS) then begin
+      // Rebuilt, in case the setting changed with the last name. sfall keeps
+      // the file itself in memory until the next load, so a hand edit made
+      // while playing waits for a load.
+      call marks_reload;
+      total := len_array(g_marks);
+   end else begin
+      objs := list_as_array(scan_list_type(g_scan_cat));
+      if (objs) then begin
+         total := len_array(objs);
+      end
    end
 
    cands := temp_array(total + 1, 0);
    dists := temp_array(total + 1, 0);
    names := temp_array(total + 1, 0);
+   // Where each one is. A marker is a hex with no object on it, so the rest
+   // of this works in hexes rather than asking each object for its own.
+   tiles := temp_array(total + 1, 0);
    n := 0;
+   if (g_scan_cat == SCAN_MARKERS) then begin
+      foreach key: label in g_marks begin
+         parts := string_split(key, "|");
+         if (atoi(parts[0]) == elev) then begin
+            tiles[n] := atoi(parts[1]);
+            dists[n] := tile_distance(here, tiles[n]);
+            names[n] := label;
+            n := n + 1;
+         end
+      end
+   end
    i := 0;
-   while (i < total) do begin
+   while (objs and i < total) do begin
       obj := objs[i];
       call scan_keep(obj);
       if (g_hascritter) then begin
          cands[n] := obj;
-         dists[n] := tile_distance(here, tile_num(obj));
+         tiles[n] := tile_num(obj);
+         dists[n] := tile_distance(here, tiles[n]);
          // Cached once per object: grouping compares names repeatedly, and
          // asking the engine for each comparison would be hundreds of calls.
          call obj_label(obj);
          names[n] := g_label;
+         /*
+          * A marked thing is named with its marker: "Door, to the bar". Its
+          * own entry, then, apart from the other doors, which is the point --
+          * the marked one is the one being looked for.
+          *
+          * Not critters. They walk, and the marker stays on the hex.
+          */
+         if (obj_type(obj) != OBJ_TYPE_CRITTER) then begin
+            label := marker_at(tiles[n], elevation(obj));
+            if (label != "") then names[n] := g_label + ", " + label;
+         end
          n := n + 1;
       end
       i := i + 1;
@@ -1735,6 +1944,7 @@ procedure scan_do(variable level, variable dojump) begin
          tmp := cands[i];  cands[i] := cands[best];  cands[best] := tmp;
          tmp := dists[i];  dists[i] := dists[best];  dists[best] := tmp;
          tmp := names[i];  names[i] := names[best];  names[best] := tmp;
+         tmp := tiles[i];  tiles[i] := tiles[best];  tiles[best] := tmp;
       end
       i := i + 1;
    end
@@ -1772,7 +1982,7 @@ procedure scan_do(variable level, variable dojump) begin
    end
 
    if (g_scan_cat == SCAN_EXITS) then begin
-      call exit_strips(cands, dists, names, types, n);
+      call exit_strips(cands, dists, names, types, tiles, n);
       n := g_strips;
    end
 
@@ -1809,7 +2019,7 @@ procedure scan_do(variable level, variable dojump) begin
    end
 
    if (dojump) then begin
-      g_cursor := tile_num(cands[chosen]);
+      g_cursor := tiles[chosen];
       g_usercursor := -1;
       call recenter_view;
       debug_msg("SCAN:jump " + g_cursor + "|");
@@ -1820,7 +2030,7 @@ procedure scan_do(variable level, variable dojump) begin
    debug_msg("SCAN:entry " + g_scan_cat + "|" + g_scan_type + "|" + ntypes
       + "|" + typename + "|" + g_scan_inst + "|" + ninst
       + "|" + dists[chosen]
-      + "|" + rotation_to_tile(here, tile_num(cands[chosen]))
+      + "|" + rotation_to_tile(here, tiles[chosen])
       + "|" + level + "|");
    g_restore_ticks := 8;
 end
@@ -1847,6 +2057,152 @@ end
 
 procedure scan_jump begin
    call scan_do(0, 1);
+end
+
+/*
+ * Whether markers are kept for every save, as the Python side last said. A
+ * file that is not there yet means yes, which is the default.
+ */
+procedure marks_shared begin
+   return g_shared;
+end
+
+// The section of MARKS_FILE for one level of this map. sfall allows 32
+// characters; this is at most 22.
+procedure marks_section(variable elev) begin
+   return "map " + cur_map_index + " level " + elev;
+end
+
+procedure marks_saved_get begin
+   if (g_marks_saved) then return;
+   g_marks_saved := load_array(MARKS_SAVED);
+   if (not g_marks_saved) then begin
+      g_marks_saved := create_array_map;
+      save_array(MARKS_SAVED, g_marks_saved);
+   end
+end
+
+/*
+ * marks_reload  --  this map's markers, from whichever store is in use.
+ *
+ * On every map change, when a marker is started, and when the scanner lists
+ * them. Cheap: sfall answers from the copy of the file it already holds.
+ */
+procedure marks_reload begin
+   variable e, sec, k, v, prefix, n;
+   if (g_marks) then free_array(g_marks);
+   g_marks := create_array_map;
+   if (marks_shared) then begin
+      e := 0;
+      while (e < 3) do begin
+         sec := get_ini_section(MARKS_FILE, marks_section(e));
+         foreach k: v in sec begin
+            if (v != "") then g_marks["" + e + "|" + k] := v;
+         end
+         e := e + 1;
+      end
+   end else begin
+      call marks_saved_get;
+      prefix := "" + cur_map_index + "|";
+      n := strlen(prefix);
+      foreach k: v in g_marks_saved begin
+         if (substr(k, 0, n) == prefix) then
+            g_marks[substr(k, n, strlen(k) - n)] := v;
+      end
+   end
+end
+
+// The marker on a hex, or "".
+procedure marker_at(variable tile, variable elev) begin
+   variable v;
+   if (not g_marks) then call marks_reload;
+   v := g_marks["" + elev + "|" + tile];
+   if (typeof(v) != VALTYPE_STR) then return "";
+   return v;
+end
+
+// Put a marker down, rename one, or with "" take it away.
+procedure marks_place(variable tile, variable elev, variable label) begin
+   variable key, skey;
+   if (not g_marks) then call marks_reload;
+   key := "" + elev + "|" + tile;
+   if (label == "") then unset_array(g_marks, key);
+   else g_marks[key] := label;
+   if (marks_shared) then begin
+      set_ini_setting(MARKS_FILE + "|" + marks_section(elev) + "|" + tile, label);
+   end else begin
+      call marks_saved_get;
+      skey := "" + cur_map_index + "|" + key;
+      if (label == "") then unset_array(g_marks_saved, skey);
+      else g_marks_saved[skey] := label;
+   end
+end
+
+/*
+ * mark_begin  --  the marker key: start typing a name for the look cursor's
+ * hex. Says what is already there, so the Python side can say whether this is
+ * a new marker or a rename.
+ */
+procedure mark_begin begin
+   variable label;
+   g_name_tile := g_cursor;
+   if (g_name_tile < 0) then g_name_tile := tile_num(dude_obj);
+   g_name_elev := elevation(dude_obj);
+   call marks_reload;
+   label := marker_at(g_name_tile, g_name_elev);
+   g_naming := 1;
+   g_mark_wait := 0;
+   // A number this session has not used, for the name's file: milliseconds
+   // since Windows started.
+   g_mark_token := get_uptime bwand 0x7FFFFFFF;
+   debug_msg("WORLD:markbegin " + g_name_tile + "|" + label + "|"
+      + g_mark_token + "|");
+end
+
+/*
+ * mark_fetch  --  read the name, if its file is there yet.
+ *
+ * Try 0 is the plain path; each retry puts one more "./" in front of the file
+ * name, which Windows reads as the same file and sfall's cache as a new one.
+ * The file says ok=1 so that a missing file and an empty name -- which removes
+ * a marker -- are not the same thing.
+ */
+procedure mark_fetch begin
+   variable path, i, text;
+   path := MARKS_DIR;
+   i := 0;
+   while (i < g_mark_try) do begin
+      path := path + "./";
+      i := i + 1;
+   end
+   path := path + "mark" + g_mark_token + ".ini|";
+   if (get_ini_setting(path + "inbox|ok") == 1) then begin
+      g_mark_wait := 0;
+      g_shared := (get_ini_setting(path + "settings|shared") != 0);
+      text := get_ini_string(path + "inbox|text");
+      if (typeof(text) != VALTYPE_STR) then text := "";
+      call marks_place(g_name_tile, g_name_elev, text);
+      if (text == "") then
+         debug_msg("WORLD:markremoved " + g_mark_token + "|");
+      else
+         debug_msg("WORLD:markplaced " + g_mark_token + "|" + text + "|");
+      return;
+   end
+   g_mark_try := g_mark_try + 1;
+   if (g_mark_try > MARK_TRIES) then begin
+      g_mark_wait := 0;
+      debug_msg("WORLD:marklost " + g_mark_token + "|");
+      return;
+   end
+   g_mark_wait := MARK_RETRY_TICKS;
+end
+
+/*
+ * mark_poll  --  count down to the next try at the name's file.
+ */
+procedure mark_poll begin
+   g_mark_wait := g_mark_wait - 1;
+   if (g_mark_wait <= 0) then call mark_fetch;
 end
 
 /*
@@ -2395,7 +2751,7 @@ procedure report_active begin
    item  := critter_inven_obj(dude_obj, 2 - active_hand);
    other := critter_inven_obj(dude_obj, 1 + active_hand);
    /*
-    * With the engine's own functions available, U asks what to use the item
+    * With the engine's own functions available, U asks what to use an item
     * ON -- the things on the look hex, yourself included -- and uses it the
     * way the action menu's "use an item on it" does: F_USE_ITEM_ON, walking
     * over and paying the action points. No item slot, no crosshair, and no
@@ -2404,7 +2760,23 @@ procedure report_active begin
     * A weapon still goes the old way. The slot attacks with it, and "attack
     * it" is the action menu's; using a spear "on" a rat is not an attack.
     */
-   if (item and g_unsafe > 0 and obj_item_subtype(item) != item_type_weapon) then begin
+   /*
+    * **Only for an item that is used ON something.** The interface bar's item
+    * slot -- what a sighted player clicks -- asks the same question first
+    * (_intface_use_item): an item whose prototype allows "use on", or a drug,
+    * gets the crosshair; anything else is simply used. An explosive is the
+    * second kind, and the second kind is the only route to its timer:
+    * F_USE_ITEM_ON never calls it, for any target, and ends in "That does
+    * nothing" (_protinst_use_item_on, against _protinst_use_item, which is
+    * where the timer is). So U offered every explosive a list of targets none
+    * of which could arm it, and the Temple of Trials' door could not be
+    * opened. Those items go to the slot instead, below, as they did before
+    * this list existed -- and arming one there also drops it at your feet,
+    * which is the engine's doing (_obj_use_item).
+    */
+   if (item and g_unsafe > 0 and obj_item_subtype(item) != item_type_weapon
+       and ((proto_data(obj_pid(item), it_flags_ext) bwand ITEM_ACTION_USEON)
+            or obj_item_subtype(item) == item_type_drug)) then begin
       call pick_collect;
       if (g_pick_count <= 0) then begin
          debug_msg("WORLD:pick none|");
@@ -3467,7 +3839,7 @@ end
 
 procedure describe_cursor begin
    variable elev, here, dist, objs, total, count, names, i, obj, nm, ty, face;
-   variable exitname, roof;
+   variable exitname, roof, mark;
 
    elev := elevation(dude_obj);
    here := tile_num(dude_obj);
@@ -3645,12 +4017,15 @@ procedure describe_cursor begin
     */
    roof := "";
    if ((get_tile_roof_fid(g_cursor, elev) bwand 0xFFF) > 1) then roof := "roof|";
-   if (exitname != "") then begin
-      debug_msg("WORLD:hex " + g_cursor + " dist " + dist + " : " + names
-         + "|exit:" + exitname + "|" + roof);
-   end else begin
-      debug_msg("WORLD:hex " + g_cursor + " dist " + dist + " : " + names + "|" + roof);
-   end
+   /*
+    * The player's marker on this hex, in a field of its own after the exit.
+    * Not among the names: every name is something a click aims at, and no
+    * pointer can be confirmed over words the player typed.
+    */
+   mark := marker_at(g_cursor, elev);
+   if (mark != "") then roof := "mark:" + mark + "|" + roof;
+   if (exitname != "") then roof := "exit:" + exitname + "|" + roof;
+   debug_msg("WORLD:hex " + g_cursor + " dist " + dist + " : " + names + "|" + roof);
 
    // Reading the world moves the cursor. Several of the engine's query
    // functions decide what a click here would do and leave that decision

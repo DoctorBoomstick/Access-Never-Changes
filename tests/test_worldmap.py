@@ -141,6 +141,35 @@ class TestAreas(unittest.TestCase):
         self.assertEqual(worldmap.town_rows(_world()), [0, 1])
 
 
+class TestArrivingAtAPlace(unittest.TestCase):
+    """Where a journey must end for the engine to count you as there."""
+
+    def test_the_target_is_inside_the_box_the_engine_tests(self):
+        mem = _world()
+        klamath = worldmap.areas(mem)[1]
+        base = worldmap.AREA_SIZES + klamath.size * worldmap.AREA_SIZE_STRIDE
+        mem.set_i32(base + 4, 16)
+        mem.set_i32(base + 8, 16)
+        x, y = worldmap.area_target(mem, klamath)
+        # The engine's own test, 0x004C3F00.
+        px, py = x + worldmap.ARRIVE_DX, y + worldmap.ARRIVE_DY
+        self.assertTrue(klamath.x <= px <= klamath.x + 16)
+        self.assertTrue(klamath.y <= py <= klamath.y + 16)
+
+    def test_the_position_itself_misses_a_small_place(self):
+        """Why the target exists: a small place's own position is outside it."""
+        mem = _world()
+        klamath = worldmap.areas(mem)[1]
+        px = klamath.x + worldmap.ARRIVE_DX
+        self.assertFalse(px <= klamath.x + 16)
+
+    def test_an_unreadable_size_falls_back_to_the_position(self):
+        mem = _world()
+        klamath = worldmap.areas(mem)[1]
+        self.assertEqual(worldmap.area_target(mem, klamath),
+                         (klamath.x, klamath.y))
+
+
 class TestScreenAndWorld(unittest.TestCase):
     def test_the_conversion_inverts_the_engines_own(self):
         """worldmap.to_world is the engine's arithmetic; to_screen undoes it."""
@@ -514,10 +543,25 @@ class TestTravelAnnouncements(unittest.TestCase):
         ann = _Ann()
         watcher.enter(ann)
         ann.said.clear()
+        watcher.scroll_key_pressed()
         mem.set_i32(worldmap.SCROLL_X, 200)
         watcher.poll(ann)
         self.assertIn("View", ann.heard())
         self.assertIn("east", ann.heard())
+
+    def test_the_view_moving_by_itself_is_not_announced(self):
+        """On arrival the engine glides the view over to the marker a few
+        pixels a frame. Nobody pressed anything, and reading each step out
+        buried everything else."""
+        mem = _world()
+        watcher = _watcher(mem)
+        ann = _Ann()
+        watcher.enter(ann)
+        ann.said.clear()
+        for x in range(20, 220, 20):
+            mem.set_i32(worldmap.SCROLL_X, x)
+            watcher.poll(ann)
+        self.assertNotIn("View", ann.heard())
 
     def test_the_summary_gives_the_date_the_panel_shows(self):
         mem = _world(current_area=0)

@@ -49,6 +49,7 @@ variable g_k_weapon;
 variable g_k_use;
 variable g_k_light;
 variable g_k_menu;
+variable g_k_marker;
 variable g_k_help;
 variable g_k_log_older;
 variable g_k_log_newer;
@@ -84,6 +85,7 @@ procedure keys_load begin
    g_k_use        := key_setting("use_hand", DIK_U);
    g_k_light      := key_setting("light", DIK_1 + KEY_SHIFT);
    g_k_menu       := key_setting("menu", DIK_DECIMAL);
+   g_k_marker     := key_setting("marker", DIK_M + KEY_SHIFT);
    g_k_help       := key_setting("help", DIK_F1);
    g_k_log_older  := key_setting("log_older", DIK_COMMA + KEY_SHIFT);
    g_k_log_newer  := key_setting("log_newer", DIK_PERIOD + KEY_SHIFT);

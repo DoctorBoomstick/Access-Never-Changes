@@ -54,12 +54,16 @@ def _panel(proc, width, height):
 
 def click_item_slot(proc, hwnd, log_path: Optional[str] = None
                     ) -> Tuple[bool, str]:
-    """Click the interface bar's item slot, which ARMS the active item.
+    """Click the interface bar's item slot: what a sighted player does to use
+    the item in hand.
 
-    Not "uses" -- arms. The engine switches to cursor mode 3, the use
-    crosshair, and waits to be told what to use the item on. That second step
-    is the player's, and it is what makes one key serve a stimpak, a lockpick
-    and a brick of plastic explosive: the target decides what the item does.
+    The engine decides what the click means (_intface_use_item). An item that
+    is used ON something -- a stimpak, a lockpick -- arms: cursor mode 3, the
+    use crosshair, waiting for a target, which is the player's to choose. Any
+    other item is used outright, and for an explosive that is the only way to
+    its timer: the timer window opens, and once it is set the engine drops the
+    charge at your feet. With unsafe scripting the script only sends the
+    second kind here; see report_active in gl_world.ssl.
 
     Bypassing it was tried, through sfall's `use_item_on_dude`, and it was a
     mistake twice over -- it skips the action point cost, and it applies the

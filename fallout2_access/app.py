@@ -36,6 +36,13 @@ from . import codepage, i18n, keys
 MSG_PICK_A_PERK = 152
 
 # keys.ini's names for the look cursor, in the order F1 has always said them.
+def POINTER_OUTSIDE() -> str:
+    """What a refused click says. A function so the language is read when said."""
+    return tr("app.pointer_outside",
+              "The Windows pointer is not over the game, so the click was not "
+              "sent. Details are in the log.")
+
+
 LOOK_CURSOR = ("cursor_northwest", "cursor_northeast", "cursor_west",
                "cursor_east", "cursor_southwest", "cursor_southeast")
 WORLD_CURSOR = LOOK_CURSOR + ("cursor_north", "cursor_south")
@@ -47,7 +54,7 @@ from .game import calledshot, pausemenu, prefs
 from .game.displaywin import DisplayWindow
 from .game import (actions, barter, charsheet, dialogue, itemactions, itemmove,
                    pipboy, quantity, slotscreen, timerwin, uiwindow)
-from .game import floattext, history, inventory, subtitles
+from .game import floattext, history, inventory, markers, subtitles
 from .game.inventory import InventoryWatcher
 from .game.premade import PremadeScreen
 from .game.saves import SaveWatcher
@@ -58,6 +65,7 @@ from .game import worldcursor, worldmap, worldtravel
 from .game.worldlog import HexReading, WorldLog
 from .input.send import (
     FocusLost,
+    PointerOutside,
     find_game_window,
     fullscreen_complaint,
     guarded_click,
@@ -910,6 +918,9 @@ class WorldWatcher(Watcher):
                 binds=("use_hand",)),
         Binding("Shift and 1", "how much light is on the look cursor's hex",
                 controls.GAME, binds=("light",)),
+        Binding("Shift and M", "put a marker on the look cursor's hex, or "
+                "rename the one there: type a name, then Enter", controls.GAME,
+                binds=("marker",)),
         Binding("F6 and F7", "quick save and quick load", controls.GAME),
     )
     TALK_KEYS = (
@@ -1009,6 +1020,9 @@ class WorldWatcher(Watcher):
         self.dlg_index = 0
         self._queue: list = []
         self._mode: Optional[int] = None
+        # The marker being typed, set by App. Its lines from the script are
+        # answered here, in order with everything else the script says.
+        self.markers: Optional[markers.MarkerTyping] = None
         # skill.msg, resolved lazily -- see _skill_names.
         self._skills: dict = {}
 
@@ -1101,6 +1115,11 @@ class WorldWatcher(Watcher):
                 continue
             elif line.startswith("SCAN:"):
                 self._queue.extend((t, True) for t in self.scanner.handle(line))
+            elif line.startswith("WORLD:mark"):
+                # Urgent: each is the answer to the marker key, Enter or
+                # Escape. Never spoken raw -- "markbegin 17488" is not a word.
+                if self.markers is not None:
+                    self._queue.extend((t, True) for t in self.markers.handle(line))
             elif line.startswith("INVEN:rect"):
                 self._queue.extend((t, True) for t in self.inventory.handle(line))
                 self._dump_buttons()
@@ -2743,6 +2762,12 @@ class WorldMapWatcher(Watcher):
     # the view to keep the player's marker in sight while they travel, which is
     # not a thing anybody did and not worth a sentence.
     SCROLL_NOTICE = 8
+    # The keys that scroll this map, as the listener names them: the arrows
+    # (Up and Down arrive under their conversation names) and Home. Only a
+    # move that follows one of these is announced -- see _watch_scroll.
+    SCROLL_ACTIONS = ("left", "right", "dlg_prev", "dlg_next", "home")
+    # How long after one of them the view's moving counts as the player's.
+    SCROLL_KEY_WINDOW = 1.0
 
     def __init__(self, proc, hwnd=None, log_path: Optional[str] = None,
                  ticker=None) -> None:
@@ -2752,6 +2777,7 @@ class WorldMapWatcher(Watcher):
         self.ticker = ticker if ticker is not None else sound.Ticker(enabled=False)
         self.cursor = worldcursor.WorldCursor()
         self._scroll: Optional[Tuple[int, int]] = None
+        self._scroll_key_at = 0.0
         self._travelling = False
         self._dest: Optional[Tuple[int, int]] = None
         self._area: Optional[int] = None
@@ -2949,6 +2975,14 @@ class WorldMapWatcher(Watcher):
         if self.proc is None or self.hwnd is None:
             ann.answer(tr("app.not_attached_to_the_game", "Not attached to the game."))
             return
+        try:
+            self._travel(ann)
+        except PointerOutside:
+            ann.answer(POINTER_OUTSIDE())
+        except FocusLost:
+            ann.answer(tr("app.game_is_not_focused", "Game is not focused."))
+
+    def _travel(self, ann: Announcer) -> None:
         if not self.cursor.ensure(self.proc):
             ann.answer(tr("app.cannot_read_the_world_map", "Cannot read the world map."))
             return
@@ -2958,6 +2992,23 @@ class WorldMapWatcher(Watcher):
 
         sx, sy = self.cursor.x, self.cursor.y
         here = worldmap.player_subtile(self.proc)
+        area = worldmap.area_at(self.proc, sx, sy)
+        if (here == (sx, sy) and area is not None
+                and worldmap.current_area(self.proc) != area.index):
+            # On the place's square but not in the place: the engine counts
+            # you as there only inside the place's own box, and a square is
+            # much bigger than a small place's. Go the last few steps to its
+            # box (worldmap.area_target), which is also what makes Enter work
+            # after.
+            ok, said = worldtravel.travel_to_point(
+                self.proc, self.hwnd, *worldmap.area_target(self.proc, area),
+                log_path=self.log_path)
+            if ok:
+                self._begin(ann, tr("travel.going", "Travelling to {place}.",
+                                    place=area.name))
+            else:
+                ann.answer(said or tr("app.that_did_not_work", "That did not work."))
+            return
         if here == (sx, sy):
             ok, said = worldtravel.enter_here(
                 self.proc, self.hwnd, self.log_path)
@@ -2971,7 +3022,6 @@ class WorldMapWatcher(Watcher):
             self._scroll = worldmap.scroll(self.proc)
             return
 
-        area = worldmap.area_at(self.proc, sx, sy)
         if area is not None:
             ok, said = worldtravel.travel_to_area(
                 self.proc, self.hwnd, area, self.log_path)
@@ -2981,7 +3031,19 @@ class WorldMapWatcher(Watcher):
             if said:
                 ann.answer(said)
                 return
-            # Not in the engine's list. Fall through to the map click.
+            # Not in the engine's list -- the Toxic Caves are not. A click on
+            # the map, then, but inside the place's own box: anywhere else, a
+            # journey there ends beside the place rather than at it, with no
+            # way in (worldmap.area_target).
+            ok, said = worldtravel.travel_to_point(
+                self.proc, self.hwnd, *worldmap.area_target(self.proc, area),
+                log_path=self.log_path)
+            if ok:
+                self._begin(ann, tr("travel.going", "Travelling to {place}.",
+                                    place=area.name))
+            else:
+                ann.answer(said or tr("app.that_did_not_work", "That did not work."))
+            return
 
         centre = (sx * worldmap.SUBTILE + worldmap.SUBTILE // 2,
                   sy * worldmap.SUBTILE + worldmap.SUBTILE // 2)
@@ -3075,11 +3137,23 @@ class WorldMapWatcher(Watcher):
         was, self._scroll = self._scroll, now
         if was is None or worldmap.travelling(self.proc):
             return
+        # **Only when the player scrolled.** The engine moves the view on its
+        # own too: it glides over to your marker every time the map opens, a
+        # few pixels a frame, and each frame of that was read out -- "View
+        # east, 2 squares", "3 squares", up to sixteen -- on every arrival.
+        # The mod's own travel presses Home and the arrows as well; those are
+        # synthetic, the listener never hears them, and so they are quiet too.
+        if time.time() - self._scroll_key_at > self.SCROLL_KEY_WINDOW:
+            return
         dx, dy = now[0] - was[0], now[1] - was[1]
         if max(abs(dx), abs(dy)) < self.SCROLL_NOTICE:
             return
         ann.say(tr("worldmap.view", "View {where}.", where=self._view_says(now, dx, dy)),
                 interrupt=True, force=True)
+
+    def scroll_key_pressed(self) -> None:
+        """The player pressed one of the engine's scroll keys."""
+        self._scroll_key_at = time.time()
 
     def _view_says(self, offset: Tuple[int, int], dx: int, dy: int) -> str:
         """Which way the view moved, and what is in the middle of it now."""
@@ -3172,8 +3246,11 @@ class WorldMapWatcher(Watcher):
 
 class App:
     def __init__(self, speaker: Optional[Speaker] = None, require_focus: bool = True,
-                 step_sound: bool = True, keymap=None) -> None:
+                 step_sound: bool = True, keymap=None,
+                 shared_markers: bool = True) -> None:
         self.ann = Announcer(speaker or get_speaker())
+        # A marker's name, typed on the listener's thread and read back here.
+        self.markers = markers.MarkerTyping(shared=shared_markers)
         # The mod's own keys, as keys.ini has them. F1 says these.
         self.keymap = keymap or keys.DEFAULTS
         controls.use_keymap(self.keymap)
@@ -3297,6 +3374,7 @@ class App:
                                   ticker=self.ticker)
         self.world.engine_actions = _unsafe_scripting(game_dir)
         self.world.history = self.history
+        self.world.markers = self.markers
         self.aimer = Aimer(self.hwnd, log_path) if self.hwnd else None
         # The world watcher needs these for the one question that
         # requires a pointer: what can be done to the selected object.
@@ -3553,6 +3631,8 @@ class App:
                     return
                 time.sleep(CURSOR_SETTLE)
             guarded_click(self.hwnd, button)
+        except PointerOutside:
+            self.ann.answer(POINTER_OUTSIDE())
         except FocusLost:
             self.ann.answer(tr("app.game_is_not_focused", "Game is not focused."))
         except Exception as exc:  # never let a hotkey kill the loop
@@ -3866,6 +3946,11 @@ class App:
             watcher = self.current_watcher()
             if watcher is None:
                 return
+            if (self.screen == screens.WORLDMAP
+                    and what in WorldMapWatcher.SCROLL_ACTIONS):
+                # The engine's own scroll keys: noted, not taken, so the view
+                # moving next is known to be the player's doing.
+                watcher.scroll_key_pressed()
             if self.screen == screens.QUANTITY:
                 # Control with up or down moves by ten -- sixty caps is six
                 # presses, not sixty. Typing the number is quicker still.
@@ -4143,6 +4228,12 @@ class App:
         marks = [("start", time.time())]
         self.world.pump()
         marks.append(("script log", time.time()))
+        # The letters of a marker's name, read back as they are typed, and a
+        # finished name handed to the script. Ahead of everything that can
+        # return early: a letter that waited for the screen to settle would
+        # be read back after the next one.
+        for said in self.markers.drain(self.proc.directory):
+            self.ann.answer(said)
         self._settle_move()
         marks.append(("settle move", time.time()))
         self.pump_display()

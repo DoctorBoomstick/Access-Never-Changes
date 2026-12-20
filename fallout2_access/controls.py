@@ -172,6 +172,11 @@ def use_keymap(keymap) -> None:
     _keymap = keymap
 
 
+def said(action: str) -> str:
+    """Where one keys.ini action is now, as F1 says it: "Shift and M"."""
+    return _keymap.said(action)
+
+
 def key_text(b: Binding) -> str:
     """What F1 calls the keys of `b`: the table's words, or where they moved."""
     if b.binds and any(_keymap.moved(a) for a in b.binds):
